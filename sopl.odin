@@ -110,7 +110,7 @@ Draw_Command :: struct {
 }
 
 Texture :: struct {
-    w, h:    u16,
+    w, h:    u32,
     texture: ^sdl.GPUTexture,
 }
 
@@ -517,34 +517,42 @@ add_draw_command :: proc(index_count: u32, texture: ^sdl.GPUTexture, shader_type
 	}
 }
 
-load_texture :: proc(path: string) -> Texture {
+upload_texture :: proc {
+    upload_texture_from_file,
+    upload_texture_raw
+}
+
+upload_texture_from_file :: proc(path: string) -> Texture {
 	img, err := image.load_from_file(path, {.alpha_add_if_missing})
 	if (err != nil) {
 		log.error(err)
 		return {}
 	}
+    return upload_texture(img.pixels.buf[:], u32(img.width), u32(img.height))
+}
 
+upload_texture_raw :: proc(buf: []u8, w, h: u32) -> Texture {
 	texture := sdl.CreateGPUTexture(
 		g.device,
 		{
 			type = .D2,
-			width = u32(img.width),
-			height = u32(img.height),
+			width = w,
+			height = h,
 			usage = {.SAMPLER},
 			format = .R8G8B8A8_UNORM,
 			layer_count_or_depth = 1,
 			num_levels = 1,
 		},
 	)
-	texture_byte_size := img.width * img.height * 4
+	texture_byte_size := w * h * 4
 
 	transfer_buf := sdl.CreateGPUTransferBuffer(
 		g.device,
-		{usage = .UPLOAD, size = u32(img.width * img.height * 4)},
+		{usage = .UPLOAD, size = texture_byte_size},
 	)
 
 	transfer_mem := sdl.MapGPUTransferBuffer(g.device, transfer_buf, false)
-	mem.copy(transfer_mem, raw_data(img.pixels.buf), int(texture_byte_size))
+	mem.copy(transfer_mem, raw_data(buf), int(texture_byte_size))
 	sdl.UnmapGPUTransferBuffer(g.device, transfer_buf)
 
 	copy_cmd_buf := sdl.AcquireGPUCommandBuffer(g.device)
@@ -554,10 +562,10 @@ load_texture :: proc(path: string) -> Texture {
 		copy_pass,
 		{
 			transfer_buffer = transfer_buf,
-			pixels_per_row = u32(img.width),
-			rows_per_layer = u32(img.height),
+			pixels_per_row = w,
+			rows_per_layer = h
 		},
-		{texture = texture, w = u32(img.width), h = u32(img.height), d = 1, mip_level = 0},
+		{texture = texture, w = w, h = h, d = 1, mip_level = 0},
 		false,
 	)
 
@@ -565,7 +573,7 @@ load_texture :: proc(path: string) -> Texture {
 	ensure(sdl.SubmitGPUCommandBuffer(copy_cmd_buf), string(sdl.GetError()))
 	sdl.ReleaseGPUTransferBuffer(g.device, transfer_buf)
 
-	return {w = u16(img.width), h = u16(img.height), texture = texture}
+	return {w = w, h = h, texture = texture}
 }
 
 AABB :: struct {
