@@ -2,7 +2,11 @@ package platformer
 
 import "core:fmt"
 import "core:log"
+import "core:slice"
+import "core:reflect"
+import "base:runtime"
 import "base:intrinsics"
+import "../../aseprite"
 import s "../../"
 
 WORLD_W    :: 320
@@ -12,12 +16,13 @@ SCREEN_H   :: 720
 GRAVITY    :: 500
 MAX        :: 1000
 
+PUSH_BACK_VEL :: 10
+
 E_Handle :: u32
 Rect :: s.Rect
 Vec2 :: s.Vec2
 
 entities:  [MAX]Entity
-clips:     [Animation]Clip
 g:         Game_State 
 
 Game_State :: struct {
@@ -31,7 +36,9 @@ Entity :: struct {
     velocity:          [2]f32,
     update:            proc(e: ^Entity, dt: f32),
     on_collision:      proc(e: ^Entity, e2: ^Entity),
-    clip:              Clip,
+    sprite_sheet:      Sprite_Sheet,
+    transitions:       [Animation][4]Transition,
+    anim_state:        Animation,
     frame:             u16,
     elapsed:           f32,
     color:             s.Color,
@@ -43,34 +50,31 @@ Entity :: struct {
     flipped:           bool,
 }
 
-/* 
-Clip should be frames of single animation e.g Attack
-i think that it should prop be some src rectangle
-*/
-Clip :: struct {
-    frame_count:  u16,
-    frame_w:      u16,
-    frame_h:      u16,
-    duration:     f32,
-    pivot:        Vec2,
-    transitions:  [4]Transition
+Animation :: enum {
+    Idle,
+    Run,
 }
 
 Sprite_Sheet :: struct {
-    texure: s.Texture,
+    texture:  s.Texture,
+    clips:    [Animation]Clip,
+    frame_w:  u32,
+    frame_h:  u32,
+}
+
+Clip :: struct {
+    frames: []Frame,
+    from, to: u16,
+}
+
+Frame :: struct {
+    pivot:     Vec2,
+    duration:  f32,
 }
 
 Transition :: struct {
 	to:        Animation,
 	condition: proc(e: Entity) -> bool,
-}
-
-Animation :: enum {
-    Idle,
-    Walk,
-    Attack,
-    Jump,
-    Roll
 }
 
 Layer :: enum {
@@ -101,129 +105,59 @@ main :: proc() {
     end()
 }
 
+fill_sprite_sheet_from_asperite :: proc(path: string, allocator := context.allocator) -> Sprite_Sheet {
+    aseprite := aseprite.load(path, context.temp_allocator)
+    texture := s.upload_texture(aseprite.data, aseprite.width, aseprite.height)
+
+    sprite_sheet := Sprite_Sheet{
+        texture = texture,
+        frame_w = aseprite.frame_w,
+        frame_h = aseprite.frame_h,
+    }
+
+    // frames have to survive for now maybe if i parse them to my own scene file i cant discard
+    // but for now its heap_allocator
+    for tag in aseprite.tags {
+        frames := make([]Frame, (tag.to - tag.from) + 1, runtime.heap_allocator())
+        slice.fill(frames, Frame{duration = 0.1})
+        a, ok := reflect.enum_from_name(Animation, tag.name)
+        sprite_sheet.clips[a] = {
+            frames = frames,
+            from = u16(tag.from),
+            to = u16(tag.to)
+        }
+    }
+
+    return sprite_sheet
+}
+
 init :: proc() {
     s.init_window(SCREEN_W, SCREEN_H, "souls", {})
 
-    idle_transitions := [4]Transition {
-        0 = {
-            to = .Walk,
-            condition = proc(e: Entity) -> bool {
-                if s.is_key_down(.D) || s.is_key_down(.A) {
-                    return true
+    p_sprite_sheet := fill_sprite_sheet_from_asperite("player.aseprite", context.temp_allocator)
+
+    p_transitions := [Animation][4]Transition{
+        .Idle = {
+            0 = {
+                to = .Run,
+                condition = proc(e: Entity) -> bool {
+                    return false
                 }
-                return false
             }
         },
-        1 = {
-            to = .Jump,
-            condition = proc(e: Entity) -> bool {
-                if e.on_ground do return false
-                return true
-            }
-        }
-    }
-
-    walk_transitions := [4]Transition {
-        0 = {
-            to = .Idle,
-            condition = proc(e: Entity) -> bool {
-                if s.is_key_down(.D) || s.is_key_down(.A) do return false
-                return true
-            }
-        },
-        1 = {
-            to = .Jump,
-            condition = proc(e: Entity) -> bool {
-                if e.on_ground do return false
-                return true
-            }
-        },
-        2 = {
-            to = .Attack,
-            condition = proc(e: Entity) -> bool {
-                if s.is_key_down(.J) do return true
-                return false
-            }
-        }
-    }
-
-    jump_transitions := [4]Transition {
-        0 = {
-            to = .Idle,
-            condition = proc(e: Entity) -> bool {
-                if e.on_ground do return true
-                return false
-            }
-        }
-    }
-
-    attack_transition := [4]Transition {
-        0 = {
-            to = .Idle,
-            condition = proc(e: Entity) -> bool {
-                return false
-            }
-        }
-    }
-
-    maybe i could split this function into multiple
-    coz i kinda solved the enum beeing generic but not the sprite_sheet
-    but the sprite sheet should kinda help me call draw_texture
-
-    parse_sprite_sheet("./player.png", "./player.json", Animation)
-
-    idle := s.load_texture("./Player Idle 48x48.png")
-    clips[.Idle] = {
-        tex = idle,
-        frame_count = 10,
-        frame_w = idle.w/10,
-        frame_h = idle.h,
-        duration = 0.1,
-        pivot = Vec2{f32(idle.w/(10*2)), f32(idle.h)*(5/6.)},
-        transitions = idle_transitions
-    }
-
-    walk := s.load_texture("./PlayerWalk 48x48.png")
-    clips[.Walk] = {
-        tex = walk,
-        frame_count = 8,
-        frame_w = walk.w/8,
-        frame_h = walk.h,
-        duration = 0.1,
-        pivot = Vec2{f32(walk.w/(8*2)), f32(walk.h)*(5/6.)},
-        transitions = walk_transitions
-    }
-
-    jump := s.load_texture("./player new jump 48x48.png")
-    clips[.Jump] = {
-        tex = jump,
-        frame_count = 6,
-        frame_w = jump.w/6,
-        frame_h = jump.h,
-        duration = 0.1,
-        pivot = Vec2{f32(jump.w/(6*2)), f32(jump.h)*(5/6.)},
-        transitions = jump_transitions
-    }
-
-    attack := s.load_texture("./player sword atk 64x64.png")
-    clips[.Attack] = {
-        tex = attack,
-        frame_count = 6,
-        frame_w = attack.w/6,
-        frame_h = attack.h,
-        duration = 0.1,
-        pivot = Vec2{f32(attack.w/(6*2)), f32(attack.h)*(3/4.)},
-        transitions = attack_transition
+        .Run  = {0 = {}}
     }
 
     g.p1_index = add_entity({
-        rect = {x = 140, y = 90, w = f32(walk.w/8), h = f32(walk.h)},
+        rect = {x = 140, y = 90, w = f32(p_sprite_sheet.frame_w), h = f32(p_sprite_sheet.frame_h)},
         color = s.WHITE,
         collision_offset = {-5, -20},
         collision_size = {10, 20},
         category = .Player,
         mask = {.Ground},
-        clip = clips[.Idle],
+        sprite_sheet = p_sprite_sheet,
+        anim_state = .Run,
+        transitions = p_transitions,
         update = proc(e: ^Entity, dt: f32) {
             if s.is_key_down(.D) { 
                 e.x += 200 * dt
@@ -273,12 +207,13 @@ init :: proc() {
 
 step :: proc() -> bool {
     s.update() or_return
+    dt := s.get_delta_time()
 
     // 1. entity phsycis udpate
     for &e in entities {
         if !e.alive do break
-        e.update(&e, s.get_delta_time()) 
-        if e.category == .Player do apply_physics(&e, s.get_delta_time())
+        e.update(&e, dt) 
+        if e.category == .Player do apply_physics(&e, dt)
     }
 
     // 2. collison check
@@ -291,34 +226,34 @@ step :: proc() -> bool {
             collided, overflow := s.aabb(recompute_collision_box(e), recompute_collision_box(e2)) 
             if collided {
                 e.on_collision(&e, &e2)
-                PUSH_BACK_VEL :: 10
-                e.velocity.y -= overflow.y * PUSH_BACK_VEL * s.get_delta_time()
+                e.velocity.y -= overflow.y * PUSH_BACK_VEL * dt
             }
         }
     }
 
-    // i think that i will adjus the size of the draw box in the animation
-    // bcs the draw box can be even bigger its fine it only draws nothing else
-    //3. update animation ? (i think i should update the animation after changes in positon and state of entities)
+    //3. update animation
     for &e in entities {
         e.alive or_break
         #partial switch e.category  {
         case .Player:
-            e.elapsed += s.get_delta_time()
-            e.w = f32(e.clip.frame_w)
-            e.h = f32(e.clip.frame_h)
-            for tran in e.clip.transitions {
+            e.elapsed += dt
+            for tran in e.transitions[e.anim_state] {
                 if tran.condition == nil do break
                 if tran.condition(e) {
-                    e.clip = clips[tran.to]
-                    e.elapsed = 0
+                    e.anim_state = tran.to
                     e.frame = 0
+                    e.elapsed = 0
                 }
             }
-            if e.elapsed >= e.clip.duration {
+
+            cur_clip := e.sprite_sheet.clips[e.anim_state]
+            cur_frame := cur_clip.frames[e.frame]
+            if e.elapsed >= cur_frame.duration {
                 e.frame += 1
                 e.elapsed = 0
-                if e.frame > e.clip.frame_count -1 do e.frame = 0
+                if e.frame > cur_clip.to - cur_clip.from {
+                    e.frame = 0
+                }
             }
         }
     }
@@ -341,9 +276,12 @@ step :: proc() -> bool {
         e.alive or_break
         #partial switch e.category  {
         case .Player:
+            cur_clip := e.sprite_sheet.clips[e.anim_state]
+            cur_frame := cur_clip.frames[e.frame]
+
             flip: f32 = e.flipped ? -1 : 1
-            frame_rec := Rect{f32(e.clip.frame_w * e.frame), 0, f32(e.clip.frame_w) * flip, f32(e.clip.frame_h)}
-            s.draw_texture(e.clip.tex, frame_rec, e.rect, e.clip.pivot)
+            frame_rec := Rect{f32(e.sprite_sheet.frame_w) * f32(e.frame + cur_clip.from), 0, f32(e.sprite_sheet.frame_w) * flip, f32(e.sprite_sheet.frame_h)}
+            s.draw_texture(e.sprite_sheet.texture, frame_rec, e.rect, {0, 0})
         case .Ground:
             s.draw_rectangle(e.rect, e.color)
         }
@@ -351,6 +289,7 @@ step :: proc() -> bool {
     }
 
     s.present()
+    free_all(context.temp_allocator)
     return true
 }
 
