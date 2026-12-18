@@ -79,10 +79,11 @@ State :: struct {
     dt:                       f32,
     projection:               matrix[4, 4]f32,
     view_matrix:              matrix[4, 4]f32,
+    viewport:                 sdl.GPUViewport,
     pre_press:                #sparse[sdl.Scancode]bool,
     cur_press:                #sparse[sdl.Scancode]bool,
-    cur_mouse_button_press:   bool,
-    prev_mouse_button_press:  bool,
+    mouse_button_press:       [Mouse_Button]bool,
+    prev_mouse_button_press:  [Mouse_Button]bool,
     mouse_pos:                Vec2,
     char_pressed:             u8,
     default_texture:          ^sdl.GPUTexture,
@@ -93,6 +94,12 @@ State :: struct {
     vertex_buffer:            ^sdl.GPUBuffer,
     clear_color:              Color,
     target_fps:               u32,
+}
+
+Mouse_Button :: enum {
+    LEFT = 1,
+    MIDDLE,
+    RIGHT
 }
 
 Camera :: struct {
@@ -106,7 +113,9 @@ Draw_Command :: struct {
     pipeline_type:  Shader_Type,
     first_index:    u32,
     index_count:    u32,
+    projection:     matrix[4, 4]f32,
     view_matrix:    matrix[4, 4]f32,
+    viewport:       sdl.GPUViewport
 }
 
 Texture :: struct {
@@ -121,10 +130,10 @@ Vertex :: struct {
 }
 
 Rect :: struct {
-	x, y, w, h: f32,
+    x, y, w, h: f32
 }
 
-init_window :: proc(width: u32, height: u32, title: cstring, mode: sdl.WindowFlags) {
+init_window :: proc(width: u32, height: u32, title: cstring, mode := sdl.WindowFlags{}) {
 	ensure(sdl.Init({.VIDEO}), string(sdl.GetError()))
 
 	g = new(State)
@@ -157,8 +166,6 @@ init_window :: proc(width: u32, height: u32, title: cstring, mode: sdl.WindowFla
 
 	for type in Shader_Type {g.pipelines[type] = setup_pipeline(type)}
 
-	g.projection = sex_ortho(0, f32(width), 0, f32(height))
-
     // set vsync as default can be adjusted while running
 	ensure(
 		sdl.SetGPUSwapchainParameters(g.device, g.window, sdl.GPUSwapchainComposition.SDR, .VSYNC),
@@ -190,81 +197,86 @@ get_window_scale :: proc() -> f32 {
 update :: proc() -> bool {
 	g.pre_press = g.cur_press
     g.char_pressed = 0
-	g.prev_mouse_button_press = g.cur_mouse_button_press
+	g.prev_mouse_button_press = g.mouse_button_press
 	g.dt = f32(time.duration_seconds(time.tick_lap_time(&g.last_tick)))
-    set_camera(Camera { zoom = 1 })
+    reset_camera()
+    set_viewport({0, 0, f32(g.window_width), f32(g.window_height)})
+	g.projection = sex_ortho(0, f32(g.window_width), 0, f32(g.window_height))
 
-	ev: sdl.Event
-	for sdl.PollEvent(&ev) {
-		#partial switch ev.type {
-		case .QUIT:
-			return false
-		case .KEY_DOWN:
-			if ev.key.scancode == .ESCAPE do return false
-			g.cur_press[ev.key.scancode] = true
-		case .KEY_UP:
-			g.cur_press[ev.key.scancode] = false
-		case .TEXT_INPUT:
+    ev: sdl.Event
+    for sdl.PollEvent(&ev) {
+        #partial switch ev.type {
+        case .QUIT:
+            return false
+        case .KEY_DOWN:
+            if ev.key.scancode == .ESCAPE do return false
+            g.cur_press[ev.key.scancode] = true
+        case .KEY_UP:
+            g.cur_press[ev.key.scancode] = false
+        case .TEXT_INPUT:
             g.char_pressed = ([^]u8)(ev.text.text)[0]
-		case .MOUSE_MOTION:
+        case .MOUSE_MOTION:
             g.mouse_pos = {ev.motion.x, ev.motion.y}
-		case .MOUSE_BUTTON_DOWN:
-            g.cur_mouse_button_press = true
-		case .MOUSE_BUTTON_UP:
-            g.cur_mouse_button_press = false
+        case .MOUSE_BUTTON_DOWN:
+            g.mouse_button_press[Mouse_Button(ev.button.button)] = true
+        case .MOUSE_BUTTON_UP:
+            g.mouse_button_press[Mouse_Button(ev.button.button)] = false
         case .WINDOW_RESIZED, .WINDOW_SHOWN, .WINDOW_DISPLAY_SCALE_CHANGED:
             g.window_scale = sdl.GetWindowDisplayScale(g.window)
             sdl.GetWindowSizeInPixels(g.window, &g.window_width, &g.window_height)
-		}
-	}
+            set_viewport({0, 0, f32(g.window_width), f32(g.window_height)})
+        }
+    }
 
-	return true
+    return true
 }
 
 present :: proc() {
-	mem_ptr := sdl.MapGPUTransferBuffer(g.device, g.transfer_buf, true)
-	mem.copy(mem_ptr, raw_data(&batch_vertices), len(batch_vertices) * size_of(Vertex))
-	sdl.UnmapGPUTransferBuffer(g.device, g.transfer_buf)
+    mem_ptr := sdl.MapGPUTransferBuffer(g.device, g.transfer_buf, true)
+    mem.copy(mem_ptr, raw_data(&batch_vertices), len(batch_vertices) * size_of(Vertex))
+    sdl.UnmapGPUTransferBuffer(g.device, g.transfer_buf)
 
-	cmd_buf := sdl.AcquireGPUCommandBuffer(g.device)
-	copy_pass := sdl.BeginGPUCopyPass(cmd_buf)
+    cmd_buf := sdl.AcquireGPUCommandBuffer(g.device)
+    copy_pass := sdl.BeginGPUCopyPass(cmd_buf)
 
-	sdl.UploadToGPUBuffer(
-		copy_pass,
-		{transfer_buffer = g.transfer_buf},
-		{buffer = g.vertex_buffer, size = u32(len(batch_vertices) * size_of(Vertex))},
-		false,
-	)
-	sdl.EndGPUCopyPass(copy_pass)
+    sdl.UploadToGPUBuffer(
+        copy_pass,
+        {transfer_buffer = g.transfer_buf},
+        {buffer = g.vertex_buffer, size = u32(len(batch_vertices) * size_of(Vertex))},
+        false,
+    )
+    sdl.EndGPUCopyPass(copy_pass)
 
-	swapchain_tex: ^sdl.GPUTexture
-	ensure(
-		sdl.WaitAndAcquireGPUSwapchainTexture(cmd_buf, g.window, &swapchain_tex, nil , nil),
-		string(sdl.GetError()),
-	)
-    g.projection = sex_ortho(0, f32(g.window_width), 0, f32(g.window_height))
+    swapchain_tex: ^sdl.GPUTexture
+    ensure(
+        sdl.WaitAndAcquireGPUSwapchainTexture(cmd_buf, g.window, &swapchain_tex, nil , nil),
+        string(sdl.GetError()),
+    )
 
-	if swapchain_tex == nil { 	// the window is minimaized (wayland not rly)
-		ensure(sdl.SubmitGPUCommandBuffer(cmd_buf), string(sdl.GetError()))
+    if swapchain_tex == nil { 	// the window is minimaized (wayland not rly)
+        ensure(sdl.SubmitGPUCommandBuffer(cmd_buf), string(sdl.GetError()))
         clear(&draw_commands)
         clear(&batch_vertices)
-        free_all(context.temp_allocator)
-	}
+        free_all(context.temp_allocator) // TODO: also rethink
+    }
 
-	color_target := sdl.GPUColorTargetInfo {
-		texture     = swapchain_tex,
-		load_op     = .CLEAR,
-		clear_color = (sdl.FColor)(linalg.array_cast(g.clear_color, f32) / 255),
+    color_target := sdl.GPUColorTargetInfo {
+        texture     = swapchain_tex,
+        load_op     = .CLEAR,
+        clear_color = (sdl.FColor)(linalg.array_cast(g.clear_color, f32) / 255),
 		store_op    = .STORE,
 	}
 
 	render_pass := sdl.BeginGPURenderPass(cmd_buf, &color_target, 1, nil)
+
 	sdl.BindGPUVertexBuffers(render_pass, 0, &(sdl.GPUBufferBinding{buffer = g.vertex_buffer}), 1)
 	sdl.BindGPUIndexBuffer(render_pass, {buffer = g.index_buffer}, ._16BIT)
-	sdl.PushGPUVertexUniformData(cmd_buf, 0, &g.projection, size_of(g.projection))
 
 	for &dc in draw_commands {
 		sdl.BindGPUGraphicsPipeline(render_pass, g.pipelines[dc.pipeline_type])
+        sdl.SetGPUViewport(render_pass, dc.viewport)
+        projection := sex_ortho(0, dc.viewport.w, 0, dc.viewport.h)
+        sdl.PushGPUVertexUniformData(cmd_buf, 0, &projection, size_of(projection))
         sdl.PushGPUVertexUniformData(cmd_buf, 1, &dc.view_matrix, size_of(dc.view_matrix))
 		sdl.BindGPUFragmentSamplers(
 			render_pass,
@@ -290,7 +302,7 @@ present :: proc() {
 	ensure(sdl.SubmitGPUCommandBuffer(cmd_buf), string(sdl.GetError()))
     clear(&draw_commands)
     clear(&batch_vertices)
-    free_all(context.temp_allocator)
+    free_all(context.temp_allocator) // TODO: Should be rethinked
 
     if g.target_fps > 0 {
         target_sec := 1/f64(g.target_fps)
@@ -342,17 +354,36 @@ get_char_pressed :: proc() -> u8 {
     return g.char_pressed
 }
 
+get_mouse_position_adjusted :: proc() -> Vec2 {
+    scale := get_window_scale()
+    cam_offset_x := g.view_matrix[3][0]
+    cam_offset_y := g.view_matrix[3][1]
+     // BUG: g.view_matrix[0][0] is zoom only if rotation is 0 
+    return {
+        ((g.mouse_pos.x * scale) - cam_offset_x - g.viewport.x) / g.view_matrix[0][0],
+        ((g.mouse_pos.y * scale) - cam_offset_y - g.viewport.y) / g.view_matrix[1][1],
+    }
+}
+
 get_mouse_position :: proc() -> Vec2 {
     scale := get_window_scale()
-    return {(g.mouse_pos.x * scale) - g.view_matrix[3][0], (g.mouse_pos.y * scale) - g.view_matrix[3][1]}
+    return {g.mouse_pos.x * scale, g.mouse_pos.y * scale}
 }
 
-is_mouse_button_down :: proc() -> bool {
-    return g.cur_mouse_button_press
+screen_to_camera :: proc(pos: Vec2, cam: Camera) -> Vec2 {
+    return {(pos.x - cam.offset.x)/cam.zoom, (pos.y - cam.offset.y)/cam.zoom}
 }
 
-is_mouse_button_pressed :: proc() -> bool {
-    return g.cur_mouse_button_press && !g.prev_mouse_button_press
+camera_to_screen :: proc(pos: Vec2, cam: Camera) -> Vec2 {
+    return {(pos.x + cam.offset.x)*cam.zoom, (pos.y + cam.offset.y)*cam.zoom}
+}
+
+is_mouse_button_down :: proc(button: Mouse_Button) -> bool {
+    return g.mouse_button_press[button]
+}
+
+is_mouse_button_pressed :: proc(button: Mouse_Button) -> bool {
+    return g.mouse_button_press[button] && !g.prev_mouse_button_press[button]
 }
 
 clear_background :: proc(color: Color) {
@@ -374,13 +405,30 @@ set_camera :: proc(camera: Camera) {
 		linalg.matrix4_scale_f32({camera.zoom, camera.zoom, 1})
 }
 
+reset_camera :: proc() {
+    set_camera({zoom = 1})
+}
+
+set_viewport :: proc(rect: Rect) {
+    g.viewport = {rect.x, rect.y, rect.w, rect.h, 0, 0}
+}
+
 /*
+    Draw full texture at position
+*/
+draw_texture :: proc(tex: Texture, pos: Vec2) {
+    draw_texture_fit(tex, {0, 0, f32(tex.w), f32(tex.h)}, {pos.x, pos.y, f32(tex.w), f32(tex.h)})
+}
+
+draw_texture_rect :: proc(tex: Texture, src: Rect, pos: Vec2) {}
+/*
+    Sub rectangle to fit destination rectangle
     tex: Texture handle plus metadata
     src: Rectangle from the texture that gives single frame
     dest: Rectangle where we draw the texture
     pivot: move the 0,0(origin) to differente place in the frame
 */
-draw_texture :: proc(tex: Texture, src, dest: Rect, pivot := Vec2{0, 0}, tint := WHITE) {
+draw_texture_fit :: proc(tex: Texture, src, dest: Rect, pivot := Vec2{0, 0}, tint := WHITE) {
     assert(tex.texture != nil, "Texture is not set")
     model_matrix :=
         linalg.matrix4_translate_f32({dest.x, dest.y, 0}) *
@@ -430,14 +478,23 @@ draw_circle :: proc(position: Vec2, r: f32, color: Color, segments := 16) {
 	add_draw_command(u32(6 * segments), g.default_texture, .Textured)
 }
 
-draw_rectangle_outline :: proc(rect: Rect, color: Color) {
-    draw_rectangle({rect.x, rect.y, 1, rect.h}, color)              // left side
-    draw_rectangle({rect.x + rect.w - 1, rect.y, 1, rect.h}, color) // right side
-    draw_rectangle({rect.x, rect.y, rect.w, 1}, color)              // top side
-    draw_rectangle({rect.x, rect.y + rect.h - 1, rect.w, 1}, color) // bottom side
+draw_rect_outline :: proc(rect: Rect, color: Color) {
+    draw_rect({rect.x, rect.y, 1, rect.h}, color)              // left side
+    draw_rect({rect.x + rect.w - 1, rect.y, 1, rect.h}, color) // right side
+    draw_rect({rect.x, rect.y, rect.w, 1}, color)              // top side
+    draw_rect({rect.x, rect.y + rect.h - 1, rect.w, 1}, color) // bottom side
 }
 
-draw_rectangle :: proc(rect: Rect, color: Color, rotation: f32 = 0) {
+draw_rect :: proc {
+    draw_rect_vec,
+    draw_rect_pure
+}
+
+draw_rect_vec :: proc(pos, size: Vec2, color: Color, rotation: f32 = 0) {
+    draw_rect({pos.x, pos.y, size.x, size.y}, color, rotation)
+}
+
+draw_rect_pure :: proc(rect: Rect, color: Color, rotation: f32 = 0) {
     model_matrix :=
         linalg.matrix4_translate_f32({rect.x, rect.y, 0}) *
         linalg.matrix4_rotate_f32(rotation, {0, 0, 1}) *
@@ -492,7 +549,8 @@ add_draw_command :: proc(index_count: u32, texture: ^sdl.GPUTexture, shader_type
 				pipeline_type = shader_type,
 				first_index = 0,
 				index_count = index_count,
-                view_matrix = g.view_matrix
+                view_matrix = g.view_matrix,
+                viewport = g.viewport
 			},
 		)
 		return
@@ -501,7 +559,8 @@ add_draw_command :: proc(index_count: u32, texture: ^sdl.GPUTexture, shader_type
 	prev_command := &draw_commands[command_count - 1]
     if prev_command.pipeline_type == shader_type &&
             prev_command.texture == texture &&
-            prev_command.view_matrix == g.view_matrix {
+            prev_command.view_matrix == g.view_matrix &&
+            prev_command.viewport == g.viewport {
         prev_command.index_count += index_count
 	} else {
         append(
@@ -511,7 +570,8 @@ add_draw_command :: proc(index_count: u32, texture: ^sdl.GPUTexture, shader_type
                 pipeline_type = shader_type,
                 first_index = prev_command.index_count + prev_command.first_index,
                 index_count = index_count,
-                view_matrix = g.view_matrix
+                view_matrix = g.view_matrix,
+                viewport = g.viewport
             },
         )
 	}
@@ -577,10 +637,16 @@ upload_texture_raw :: proc(buf: []u8, w, h: u32) -> Texture {
 }
 
 AABB :: struct {
-        t,b,l,r: f32
-    }
+    t,b,l,r: f32
+}
+
+point_in_rect :: proc(pos: Vec2, rect: Rect) -> bool { 
+    return aabb(rect_from_pos_size(pos, {0, 0}), rect)
+}
+
 // axis aligned bounding box
-aabb :: proc(r1: Rect, r2: Rect) -> (bool, Vec2) {
+
+aabb :: proc(r1: Rect, r2: Rect) -> bool {
     r1_s := AABB {
         t = r1.y,
         b = r1.y + r1.h,
@@ -597,8 +663,17 @@ aabb :: proc(r1: Rect, r2: Rect) -> (bool, Vec2) {
     collided := r1_s.r >= r2_s.l && r2_s.r >= r1_s.l &&
                 r1_s.b >= r2_s.t && r2_s.b >= r1_s.t 
 
-    overflow_x: f32 = 0
-    overflow_y := r1_s.b - r2_s.t
+    return collided
+}
 
-    return collided, {overflow_x, overflow_y}
+rect_from_pos_size :: proc(pos, size: Vec2) -> Rect {
+    return {pos.x, pos.y, size.x, size.y}
+}
+
+get_rect_center :: proc(rect: Rect) -> Rect {
+    return {rect.x - rect.w/2, rect.y - rect.h/2, rect.w, rect.h}
+}
+
+get_rect_center_vec :: proc(pos, size: Vec2) -> Rect {
+    return {pos.x - size.x/2, pos.y - size.y/2, size.x, size.y}
 }

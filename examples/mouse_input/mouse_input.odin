@@ -32,7 +32,7 @@ main :: proc() {
 
         s.clear_background(s.DARKGRAY)
         mouse_pos := s.get_mouse_position()
-        s.draw_rectangle({mouse_pos.x, mouse_pos.y, 5, 5}, s.WHITE)
+        s.draw_rect({mouse_pos.x, mouse_pos.y, 5, 5}, s.WHITE)
 
         s.stack_layout({w/2, h/2}, GAP)
 

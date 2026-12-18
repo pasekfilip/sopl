@@ -87,7 +87,7 @@ main :: proc() {
 					0,
 				)
 			case rb.Color:
-				rb.draw_rectangle(
+				rb.draw_rect(
 					{x = e.translate.x, y = e.translate.y, w = e.scale.x, h = e.scale.y},
 					&v,
 					0,

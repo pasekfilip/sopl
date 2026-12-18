@@ -105,7 +105,7 @@ step :: proc() -> bool {
     switch s.get_network_role() {
     case .None:
         mouse_pos := s.get_mouse_position()
-        s.draw_rectangle({mouse_pos.x, mouse_pos.y, 5, 5}, s.WHITE)
+        s.draw_rect({mouse_pos.x, mouse_pos.y, 5, 5}, s.WHITE)
 
         title := "Crazy multiplayer pong!!"
         text_pos := s.move_cursor(s.get_text_size(10, len(title)))
@@ -127,7 +127,7 @@ step :: proc() -> bool {
     case .Host:
         if !s.setup_host() {
             mouse_pos := s.get_mouse_position()
-            s.draw_rectangle({mouse_pos.x, mouse_pos.y, 5, 5}, s.WHITE)
+            s.draw_rect({mouse_pos.x, mouse_pos.y, 5, 5}, s.WHITE)
 
             title := "Crazy multiplayer pong!!"
             text_pos := s.move_cursor(s.get_text_size(10, len(title)))
@@ -173,8 +173,8 @@ step :: proc() -> bool {
         g.ball.x += g.ball.velocity.x * s.get_delta_time()
         g.ball.y += g.ball.velocity.y * s.get_delta_time()
 
-        p1_collision, _ := s.aabb(g.ball.rect, g.p1.rect)
-        p2_collision, _ := s.aabb(g.ball.rect, g.p2.rect)
+        p1_collision := s.aabb(g.ball.rect, g.p1.rect)
+        p2_collision := s.aabb(g.ball.rect, g.p2.rect)
 
         p1_gate_collision := g.ball.x <= 0
         p2_gate_collision := g.ball.x >= WORLD_W
@@ -246,9 +246,9 @@ step :: proc() -> bool {
     s.draw_text(fmt.tprint(g.p1_points), {WORLD_W/2 - p1_points - FONT_SCALE - 5, 0}, FONT_SCALE)
     s.draw_text(fmt.tprint(g.p2_points), {WORLD_W/2 + 5, 0}, FONT_SCALE)
 
-    s.draw_rectangle({WORLD_W/2 - 0.5, 0, 1, WORLD_H}, s.WHITE)
-    s.draw_rectangle(g.p1.rect, s.SKYBLUE)
-    s.draw_rectangle(g.p2.rect, s.MAROON)
+    s.draw_rect({WORLD_W/2 - 0.5, 0, 1, WORLD_H}, s.WHITE)
+    s.draw_rect(g.p1.rect, s.SKYBLUE)
+    s.draw_rect(g.p2.rect, s.MAROON)
 
     s.draw_circle({g.ball.x, g.ball.y}, g.ball.w, s.YELLOW)
 
