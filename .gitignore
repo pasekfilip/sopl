@@ -1,3 +1,4 @@
 *.rdi
 *.cap
 /tags
+.stfolder/
