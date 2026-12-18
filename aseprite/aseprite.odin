@@ -81,18 +81,13 @@ Slice_Key_Flag_2 :: struct {
 
 Aseprite :: struct {
     data:         []u8,
+    w:            u32,
+    h:            u32,
     frame_w:      u32, 
     frame_h:      u32,
-    width:        u32,
-    height:       u32,
     frame_count:  u32,
-    hurtbox:      [4]f32,
-    hitbox:       [4]f32,
-    pivot_x:      i32,
-    pivot_y:      i32,
     tags:         []Tag,
 }
-
 
 bytes_to :: proc($T: typeid, bytes: []u8) -> ^T {
     return (^T)(raw_data(bytes))
@@ -206,8 +201,8 @@ load :: proc(path: string, allocator := context.allocator) -> Aseprite {
         data = sprite_sheet,
         frame_w = u32(header.w),
         frame_h = u32(header.h),
-        width = u32(header.w) * u32(header.frames),
-        height = u32(header.h),
+        w = u32(header.w) * u32(header.frames),
+        h = u32(header.h),
         frame_count = u32(header.frames),
         tags = tags
     }
