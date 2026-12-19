@@ -1,6 +1,7 @@
 package platformer
 
 import "core:fmt"
+import "core:os"
 import "core:log"
 import "core:slice"
 import "core:reflect"
@@ -15,18 +16,34 @@ SCREEN_W   :: 1280
 SCREEN_H   :: 720
 GRAVITY    :: 500
 MAX        :: 1000
+SCENE      :: "game.scene"
 
 PUSH_BACK_VEL :: 10
 
 E_Handle :: u32
 Rect :: s.Rect
 Vec2 :: s.Vec2
+p :: fmt.println
 
-entities:  [MAX]Entity
+entities:  [dynamic]Entity
 g:         Game_State 
+editor:    Editor_State = {on = true}
+
+Editor_State :: struct {
+    entities:    [dynamic]Import_Entity,
+    prev_count:  int,
+    on:          bool
+}
 
 Game_State :: struct {
     p1_index: u32
+}
+
+Import_Entity :: struct {
+    using      rect: s.Rect,
+    color:     s.Color,
+    category:  Layer,
+    mask:      bit_set[Layer],
 }
 
 Entity :: struct {
@@ -45,7 +62,6 @@ Entity :: struct {
     category:          Layer,
     mask:              bit_set[Layer],
     on_ground:         bool,
-    index:             E_Handle,
     alive:             bool,
     flipped:           bool,
 }
@@ -83,31 +99,58 @@ Layer :: enum {
 	Player,
 }
 
-add_entity :: proc(entity: Entity) -> u32 {
-    index: u32
-    for e in entities {
-        if e.alive == false do break
-        index += 1
-    }
-    entities[index] = entity
-    entities[index].alive = true
-    return index
-}
-
-remove_entity :: proc(entity: Entity) {
-    entities[entity.index].alive = false
-}
-
+scene_loaded: bool
 main :: proc() {
     context.logger = log.create_console_logger()
-    init()
-    for step() {}
+
+    s.init_window(SCREEN_W, SCREEN_H, "sopl", {})
+    load_scene(&editor.entities) // loading editor entites one time
+    for {
+        if editor.on {
+            scene_loaded = false
+            step_editor() or_break
+        }
+        else {
+            if !scene_loaded {
+                clear(&entities)
+                load_game_scene()
+            }
+            step_game() or_break
+        }
+    }
+
     end()
+}
+
+load_game_scene :: proc() {
+    file_buf, err_read := os.read_entire_file(SCENE, context.allocator)
+    for i := 0; i < len(file_buf); i += size_of(Import_Entity){
+        e := (^Import_Entity)(raw_data(file_buf[i:]))^
+        // here diffenete code i have to make a mapper from Import Entity to Entity
+        bad_boy := Entity{
+            rect = e.rect,
+            color = e.color,
+            category = e.category,
+            mask    =  e.mask,
+            alive = true
+        }
+        append(&entities, bad_boy)
+    }
+
+    scene_loaded = true
+}
+
+load_scene :: proc (entities: ^[dynamic]$T) {
+    file_buf, err_read := os.read_entire_file(SCENE, context.allocator)
+    for i := 0; i < len(file_buf); i += size_of(T){
+        e := (^T)(raw_data(file_buf[i:]))^
+        append(entities, e)
+    }
 }
 
 fill_sprite_sheet_from_asperite :: proc(path: string, allocator := context.allocator) -> Sprite_Sheet {
     aseprite := aseprite.load(path, context.temp_allocator)
-    texture := s.upload_texture(aseprite.data, aseprite.width, aseprite.height)
+    texture := s.upload_texture(aseprite.data, aseprite.w, aseprite.h)
 
     sprite_sheet := Sprite_Sheet{
         texture = texture,
@@ -132,56 +175,54 @@ fill_sprite_sheet_from_asperite :: proc(path: string, allocator := context.alloc
 }
 
 init :: proc() {
-    s.init_window(SCREEN_W, SCREEN_H, "souls", {})
-
     p_sprite_sheet := fill_sprite_sheet_from_asperite("player.aseprite", context.temp_allocator)
 
-    p_transitions := [Animation][4]Transition{
-        .Idle = {
-            0 = {
-                to = .Run,
-                condition = proc(e: Entity) -> bool {
-                    return false
-                }
-            }
-        },
-        .Run  = {0 = {}}
-    }
-
-    g.p1_index = add_entity({
-        rect = {x = 140, y = 90, w = f32(p_sprite_sheet.frame_w), h = f32(p_sprite_sheet.frame_h)},
-        color = s.WHITE,
-        collision_offset = {-5, -20},
-        collision_size = {10, 20},
-        category = .Player,
-        mask = {.Ground},
-        sprite_sheet = p_sprite_sheet,
-        anim_state = .Run,
-        transitions = p_transitions,
-        update = proc(e: ^Entity, dt: f32) {
-            if s.is_key_down(.D) { 
-                e.x += 200 * dt
-                e.flipped = false
-            }
-            if s.is_key_down(.A) {
-                e.x -= 200 * dt
-                e.flipped = true
-            }
-
-            if e.on_ground && s.is_key_pressed(.SPACE) {
-                e.on_ground = false
-                e.velocity.y -= 200
-            }
-        },
-        on_collision = proc(e: ^Entity, e2: ^Entity) {
-            #partial switch e2.category {
-            case .Ground:
-                e.on_ground = true
-                e.velocity.y = 0
-            break
-            }
-        }
-    })
+    // p_transitions := [Animation][4]Transition{
+    //     .Idle = {
+    //         0 = {
+    //             to = .Run,
+    //             condition = proc(e: Entity) -> bool {
+    //                 return false
+    //             }
+    //         }
+    //     },
+    //     .Run  = {0 = {}}
+    // }
+    //
+    // g.p1_index = add_entity({
+    //     rect = {x = 140, y = 90, w = f32(p_sprite_sheet.frame_w), h = f32(p_sprite_sheet.frame_h)},
+    //     color = s.WHITE,
+    //     collision_offset = {-5, -20},
+    //     collision_size = {10, 20},
+    //     category = .Player,
+    //     mask = {.Ground},
+    //     sprite_sheet = p_sprite_sheet,
+    //     anim_state = .Run,
+    //     transitions = p_transitions,
+    //     update = proc(e: ^Entity, dt: f32) {
+    //         if s.is_key_down(.D) { 
+    //             e.x += 200 * dt
+    //             e.flipped = false
+    //         }
+    //         if s.is_key_down(.A) {
+    //             e.x -= 200 * dt
+    //             e.flipped = true
+    //         }
+    //
+    //         if e.on_ground && s.is_key_pressed(.SPACE) {
+    //             e.on_ground = false
+    //             e.velocity.y -= 200
+    //         }
+    //     },
+    //     on_collision = proc(e: ^Entity, e2: ^Entity) {
+    //         #partial switch e2.category {
+    //         case .Ground:
+    //             e.on_ground = true
+    //             e.velocity.y = 0
+    //         break
+    //         }
+    //     }
+    // })
 
     // add_entity({
     //     rect = { x = 180, y = 90, w = 20, h = 20 },
@@ -193,28 +234,82 @@ init :: proc() {
     //     }
     // })
 
-    add_entity({
-        rect = { x = 0, y = WORLD_H - 10, w = WORLD_W, h = 10 },
-        color = s.WHITE,
-        collision_offset = {0, 0},
-        collision_size = {WORLD_W, 10},
-        category = .Ground,
-        mask = {.Player},
-        update = proc(e: ^Entity, dt: f32) { },
-        on_collision = proc(e: ^Entity, e2: ^Entity) { }
-    })
+    // add_entity({
+    //     rect = { x = 0, y = WORLD_H - 10, w = WORLD_W, h = 10 },
+    //     color = s.WHITE,
+    //     collision_offset = {0, 0},
+    //     collision_size = {WORLD_W, 10},
+    //     category = .Ground,
+    //     mask = {.Player},
+    //     update = proc(e: ^Entity, dt: f32) { },
+    //     on_collision = proc(e: ^Entity, e2: ^Entity) { }
+    // })
 }
 
-step :: proc() -> bool {
+step_editor :: proc() -> bool {
+    s.update() or_return
+
+    if s.is_key_pressed(.R) {
+        editor.on = false
+    }
+
+    w := f32(s.get_window_width())
+    h := f32(s.get_window_height())
+    editor.prev_count = len(editor.entities)
+
+    // EDITOR
+    s.set_camera({ zoom = f32(min(u32(w)/WORLD_W, u32(h)/WORLD_H))})
+    mouse_pos := s.get_mouse_position()
+
+    if s.is_mouse_button_pressed() {
+        new_e := Import_Entity{
+            rect = {mouse_pos.x, mouse_pos.y, 10, 10},
+            color = s.WHITE
+        }
+        append(&editor.entities, new_e)
+    }
+    if len(editor.entities) > editor.prev_count {
+        _ = os.write_entire_file(SCENE, ([^]u8)(raw_data(editor.entities))[:len(editor.entities) * size_of(Import_Entity)])
+    }
+
+    editor_w := w*0.7
+    s.set_viewport({0, 0, editor_w, h})
+    s.clear_background(s.DARKGRAY)
+    s.draw_rect(mouse_pos, {10, 10}, s.WHITE)
+
+    for e in editor.entities {
+        s.draw_rect(e.rect, s.WHITE)
+    }
+
+    // UI
+    s.reset_camera()
+    ui_w := w - editor_w
+    s.set_viewport({editor_w, 0, ui_w, h})
+    s.draw_rect({0, 0, ui_w, h}, s.GRAY)
+
+    if s.gui_button({0, 0, 100, 100}, "Clear", s.BLUE) {
+        clear(&editor.entities)
+        _ = os.write_entire_file(SCENE, nil)
+    }
+
+    s.present()
+    return true
+}
+
+step_game :: proc() -> bool {
     s.update() or_return
     dt := s.get_delta_time()
 
-    // 1. entity phsycis udpate
-    for &e in entities {
-        if !e.alive do break
-        e.update(&e, dt) 
-        if e.category == .Player do apply_physics(&e, dt)
+    if s.is_key_pressed(.R) {
+        editor.on = true
     }
+
+    // 1. entity phsycis udpate
+    // for &e in entities {
+    //     if !e.alive do break
+    //     e.update(&e, dt) 
+    //     if e.category == .Player do apply_physics(&e, dt)
+    // }
 
     // 2. collison check
     for &e, i in entities {
@@ -263,7 +358,6 @@ step :: proc() -> bool {
     h := f32(s.get_window_height())
 
     scale := min(w/WORLD_W, h/WORLD_H)
-    p1 := entities[g.p1_index]
     camera := s.Camera{
         zoom = scale
     }
@@ -281,9 +375,9 @@ step :: proc() -> bool {
 
             flip: f32 = e.flipped ? -1 : 1
             frame_rec := Rect{f32(e.sprite_sheet.frame_w) * f32(e.frame + cur_clip.from), 0, f32(e.sprite_sheet.frame_w) * flip, f32(e.sprite_sheet.frame_h)}
-            s.draw_texture(e.sprite_sheet.texture, frame_rec, e.rect, {0, 0})
+            s.draw_texture_fit(e.sprite_sheet.texture, frame_rec, e.rect, {0, 0})
         case .Ground:
-            s.draw_rectangle(e.rect, e.color)
+            s.draw_rect(e.rect, e.color)
         }
         // s.draw_rectangle_outline(recompute_collision_box(e), s.RED)
     }
