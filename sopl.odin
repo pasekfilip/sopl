@@ -32,8 +32,11 @@ MAX_INDICES :: BATCH_QUAD_CAPACITY * INDICES_PER_QUAD
 Vec3 :: [3]f32
 Vec2 :: [2]f32
 
-Scancode :: sdl.Scancode
-PresentMode :: sdl.GPUPresentMode
+IVec2 :: [2]i32
+
+Scancode     :: sdl.Scancode
+PresentMode  :: sdl.GPUPresentMode
+Viewport     :: sdl.GPUViewport
 
 Color :: [4]u8
 LIGHTGRAY  :: Color{ 200, 200, 200, 255 }
@@ -79,12 +82,15 @@ State :: struct {
     dt:                       f32,
     projection:               matrix[4, 4]f32,
     view_matrix:              matrix[4, 4]f32,
-    viewport:                 sdl.GPUViewport,
+    scissors:                 IRect,
+    viewport:                 Viewport,
     pre_press:                #sparse[sdl.Scancode]bool,
     cur_press:                #sparse[sdl.Scancode]bool,
     mouse_button_press:       [Mouse_Button]bool,
-    prev_mouse_button_press:  [Mouse_Button]bool,
+    mouse_button_press_prev:  [Mouse_Button]bool,
+    mouse_pos_prev:           Vec2,
     mouse_pos:                Vec2,
+    wheel_count:              ^f32,
     char_pressed:             u8,
     default_texture:          ^sdl.GPUTexture,
     default_font_texture:     ^sdl.GPUTexture,
@@ -115,7 +121,8 @@ Draw_Command :: struct {
     index_count:    u32,
     projection:     matrix[4, 4]f32,
     view_matrix:    matrix[4, 4]f32,
-    viewport:       sdl.GPUViewport
+    viewport:       Viewport,
+    scissors:       IRect
 }
 
 Texture :: struct {
@@ -131,6 +138,10 @@ Vertex :: struct {
 
 Rect :: struct {
     x, y, w, h: f32
+}
+
+IRect :: struct {
+    x, y, w, h: i32
 }
 
 init_window :: proc(width: u32, height: u32, title: cstring, mode := sdl.WindowFlags{}) {
@@ -197,11 +208,13 @@ get_window_scale :: proc() -> f32 {
 update :: proc() -> bool {
 	g.pre_press = g.cur_press
     g.char_pressed = 0
-	g.prev_mouse_button_press = g.mouse_button_press
+	g.mouse_button_press_prev = g.mouse_button_press
+    g.mouse_pos_prev = g.mouse_pos
 	g.dt = f32(time.duration_seconds(time.tick_lap_time(&g.last_tick)))
     reset_camera()
-    set_viewport({0, 0, f32(g.window_width), f32(g.window_height)})
 	g.projection = sex_ortho(0, f32(g.window_width), 0, f32(g.window_height))
+    set_viewport({0, 0, f32(g.window_width), f32(g.window_height)})
+    set_scissors({0, 0, g.window_width, g.window_height})
 
     ev: sdl.Event
     for sdl.PollEvent(&ev) {
@@ -217,6 +230,8 @@ update :: proc() -> bool {
             g.char_pressed = ([^]u8)(ev.text.text)[0]
         case .MOUSE_MOTION:
             g.mouse_pos = {ev.motion.x, ev.motion.y}
+        case .MOUSE_WHEEL:
+            if g.wheel_count != nil do g.wheel_count^ += ev.wheel.y
         case .MOUSE_BUTTON_DOWN:
             g.mouse_button_press[Mouse_Button(ev.button.button)] = true
         case .MOUSE_BUTTON_UP:
@@ -275,6 +290,7 @@ present :: proc() {
 	for &dc in draw_commands {
 		sdl.BindGPUGraphicsPipeline(render_pass, g.pipelines[dc.pipeline_type])
         sdl.SetGPUViewport(render_pass, dc.viewport)
+        sdl.SetGPUScissor(render_pass, {dc.scissors.x, dc.scissors.y, dc.scissors.w, dc.scissors.h})
         projection := sex_ortho(0, dc.viewport.w, 0, dc.viewport.h)
         sdl.PushGPUVertexUniformData(cmd_buf, 0, &projection, size_of(projection))
         sdl.PushGPUVertexUniformData(cmd_buf, 1, &dc.view_matrix, size_of(dc.view_matrix))
@@ -370,6 +386,14 @@ get_mouse_position :: proc() -> Vec2 {
     return {g.mouse_pos.x * scale, g.mouse_pos.y * scale}
 }
 
+get_mouse_delta :: proc() -> Vec2 {
+    return g.mouse_pos - g.mouse_pos_prev
+}
+
+screen_to_viewport :: proc(pos: Vec2, vp: Rect) -> Vec2 {
+    return {pos.x - vp.x, pos.y - vp.y}
+}
+
 screen_to_camera :: proc(pos: Vec2, cam: Camera) -> Vec2 {
     return {(pos.x - cam.offset.x)/cam.zoom, (pos.y - cam.offset.y)/cam.zoom}
 }
@@ -383,15 +407,24 @@ is_mouse_button_down :: proc(button: Mouse_Button) -> bool {
 }
 
 is_mouse_button_pressed :: proc(button: Mouse_Button) -> bool {
-    return g.mouse_button_press[button] && !g.prev_mouse_button_press[button]
+    return g.mouse_button_press[button] && !g.mouse_button_press_prev[button]
 }
 
-clear_background :: proc(color: Color) {
-	g.clear_color = color
+is_mouse_button_released :: proc(button: Mouse_Button) -> bool {
+    return !g.mouse_button_press[button] && g.mouse_button_press_prev[button]
+}
+
+bind_wheel_counter :: proc(counter: ^f32) {
+    assert(counter != nil)
+    g.wheel_count = counter
 }
 
 set_fps :: proc(target_fps: u32) {
 	g.target_fps = target_fps
+}
+
+clear_background :: proc(color: Color) {
+	g.clear_color = color
 }
 
 hide_cursor :: proc() -> bool {
@@ -409,8 +442,12 @@ reset_camera :: proc() {
     set_camera({zoom = 1})
 }
 
-set_viewport :: proc(rect: Rect) {
-    g.viewport = {rect.x, rect.y, rect.w, rect.h, 0, 0}
+set_viewport :: proc(vp: Rect) {
+    g.viewport = {vp.x, vp.y, vp.w, vp.h, 0, 0}
+}
+
+set_scissors :: proc(scissors: IRect) {
+    g.scissors = scissors
 }
 
 /*
@@ -485,16 +522,11 @@ draw_rect_outline :: proc(rect: Rect, color: Color) {
     draw_rect({rect.x, rect.y + rect.h - 1, rect.w, 1}, color) // bottom side
 }
 
-draw_rect :: proc {
-    draw_rect_vec,
-    draw_rect_pure
-}
-
 draw_rect_vec :: proc(pos, size: Vec2, color: Color, rotation: f32 = 0) {
     draw_rect({pos.x, pos.y, size.x, size.y}, color, rotation)
 }
 
-draw_rect_pure :: proc(rect: Rect, color: Color, rotation: f32 = 0) {
+draw_rect :: proc(rect: Rect, color: Color, rotation: f32 = 0) {
     model_matrix :=
         linalg.matrix4_translate_f32({rect.x, rect.y, 0}) *
         linalg.matrix4_rotate_f32(rotation, {0, 0, 1}) *
@@ -550,7 +582,8 @@ add_draw_command :: proc(index_count: u32, texture: ^sdl.GPUTexture, shader_type
 				first_index = 0,
 				index_count = index_count,
                 view_matrix = g.view_matrix,
-                viewport = g.viewport
+                viewport = g.viewport,
+                scissors = g.scissors,
 			},
 		)
 		return
@@ -560,6 +593,7 @@ add_draw_command :: proc(index_count: u32, texture: ^sdl.GPUTexture, shader_type
     if prev_command.pipeline_type == shader_type &&
             prev_command.texture == texture &&
             prev_command.view_matrix == g.view_matrix &&
+            prev_command.scissors == g.scissors &&
             prev_command.viewport == g.viewport {
         prev_command.index_count += index_count
 	} else {
@@ -571,7 +605,8 @@ add_draw_command :: proc(index_count: u32, texture: ^sdl.GPUTexture, shader_type
                 first_index = prev_command.index_count + prev_command.first_index,
                 index_count = index_count,
                 view_matrix = g.view_matrix,
-                viewport = g.viewport
+                viewport = g.viewport,
+                scissors = g.scissors,
             },
         )
 	}
@@ -645,7 +680,6 @@ point_in_rect :: proc(pos: Vec2, rect: Rect) -> bool {
 }
 
 // axis aligned bounding box
-
 aabb :: proc(r1: Rect, r2: Rect) -> bool {
     r1_s := AABB {
         t = r1.y,
@@ -670,10 +704,18 @@ rect_from_pos_size :: proc(pos, size: Vec2) -> Rect {
     return {pos.x, pos.y, size.x, size.y}
 }
 
+irect_from_pos_size :: proc(pos, size: IVec2) -> IRect {
+    return {pos.x, pos.y, size.x, size.y}
+}
+
 get_rect_center :: proc(rect: Rect) -> Rect {
     return {rect.x - rect.w/2, rect.y - rect.h/2, rect.w, rect.h}
 }
 
 get_rect_center_vec :: proc(pos, size: Vec2) -> Rect {
     return {pos.x - size.x/2, pos.y - size.y/2, size.x, size.y}
+}
+
+to_rect :: proc(r: IRect) -> Rect {
+    return {f32(r.x), f32(r.y), f32(r.w), f32(r.h)}
 }
