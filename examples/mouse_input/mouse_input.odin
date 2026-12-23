@@ -42,27 +42,27 @@ main :: proc() {
         s.draw_text(fmt.tprint(ui),{0, 0}, 10)
         switch ui {
         case .None:
-            if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Host", BUTTON_COLOR) {
+            if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Host", BUTTON_COLOR) {
                 ui = .Host
             }
-            if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Client", BUTTON_COLOR) {
+            if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Client", BUTTON_COLOR) {
                 ui = .Client
             }
         case .Host:
             wating_text := "Wating for client"
             text_pos := s.move_cursor(s.get_text_size(5, len(wating_text)))
             s.draw_text(wating_text, {text_pos.x, text_pos.y}, 5, s.YELLOW)
-            if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
+            if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
                 ui = .None
             }
         case .Client:
             rect := s.move_cursor({INPUT_W, INPUT_H})
-            s.gui_input({rect.x, rect.y}, rect.h, ip_addr[:])
-            if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
+            s.ui_input({rect.x, rect.y}, rect.h, ip_addr[:])
+            if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
                 ui = .None
             }
         }
-        if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Exit", BUTTON_COLOR) {
+        if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Exit", BUTTON_COLOR) {
             s.close_window()
         }
 

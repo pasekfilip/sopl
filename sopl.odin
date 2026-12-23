@@ -675,8 +675,12 @@ AABB :: struct {
     t,b,l,r: f32
 }
 
-point_in_rect :: proc(pos: Vec2, rect: Rect) -> bool { 
+point_in_rect_f32 :: proc(pos: Vec2, rect: Rect) -> bool { 
     return aabb(rect_from_pos_size(pos, {0, 0}), rect)
+}
+
+point_in_rect_i32 :: proc(pos: IVec2, rect: IRect) -> bool { 
+    return aabb(to_rect(irect_from_pos_size(pos, {0, 0})), to_rect(rect))
 }
 
 // axis aligned bounding box

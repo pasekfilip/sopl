@@ -111,13 +111,13 @@ step :: proc() -> bool {
         text_pos := s.move_cursor(s.get_text_size(10, len(title)))
         s.draw_text(title, {text_pos.x, text_pos.y}, 10)
 
-        if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Host", BUTTON_COLOR) {
+        if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Host", BUTTON_COLOR) {
             s.set_network_role(.Host)
         }
-        if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Client", BUTTON_COLOR) {
+        if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Client", BUTTON_COLOR) {
             s.set_network_role(.Client)
         }
-        if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Exit", BUTTON_COLOR) {
+        if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Exit", BUTTON_COLOR) {
             s.close_window()
         }
 
@@ -136,7 +136,7 @@ step :: proc() -> bool {
             wating_text := "Wating for client"
             text_pos = s.move_cursor(s.get_text_size(5, len(wating_text)))
             s.draw_text(wating_text, {text_pos.x, text_pos.y}, 5, s.YELLOW)
-            if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
+            if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
                 s.set_network_role(.None)
                 s.unbind_socket()
             }
@@ -210,11 +210,11 @@ step :: proc() -> bool {
     case .Client:
         if !s.setup_client() {
             rect := s.move_cursor({INPUT_W, INPUT_H})
-            count := s.gui_input({rect.x, rect.y}, rect.h, buff[:])
-            if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Connect", BUTTON_COLOR) {
+            count := s.ui_input({rect.x, rect.y}, rect.h, buff[:])
+            if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Connect", BUTTON_COLOR) {
                 s.set_endpoint(buff[:count])
             }
-            if s.gui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
+            if s.ui_button(s.move_cursor({BUTTON_W, BUTTON_H}), "Cancel", BUTTON_COLOR) {
                 s.set_network_role(.None)
                 s.unbind_socket()
             }
