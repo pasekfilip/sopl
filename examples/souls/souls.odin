@@ -20,19 +20,49 @@ SCENE      :: "game.scene"
 
 PUSH_BACK_VEL :: 10
 
-E_Handle :: u32
 Rect :: s.Rect
 Vec2 :: s.Vec2
 p :: fmt.println
 
-entities:  [dynamic]Entity
-g:         Game_State 
-editor:    Editor_State = {on = true}
+entities:      [dynamic]Entity
+editor:        Editor_State = {on = true}
+scene_loaded:  bool
+g:             Game_State 
+
+assets := #partial [Asset]Asset_Info{
+    .Player = {
+        path = "player.aseprite"
+    },
+    .Boss = {
+        path = "boss.aseprite"
+    }
+}
 
 Editor_State :: struct {
     entities:    [dynamic]Import_Entity,
-    prev_count:  int,
-    on:          bool
+    ui_ctx:      s.UI_Context,
+    entity:      Import_Entity,
+    tool:        Tool,
+    asset:       Asset,
+    on:          bool,
+    cam:         s.Camera,
+}
+
+Tool :: enum {
+    Edit,
+    Polygon,
+    Asset
+}
+
+Asset :: enum {
+    None,
+    Player,
+    Boss
+}
+
+Asset_Info :: struct {
+    path: string,
+    sprite_sheet: Sprite_Sheet
 }
 
 Game_State :: struct {
@@ -42,6 +72,7 @@ Game_State :: struct {
 Import_Entity :: struct {
     using      rect: s.Rect,
     color:     s.Color,
+    asset:     Asset,
     category:  Layer,
     mask:      bit_set[Layer],
 }
@@ -53,7 +84,7 @@ Entity :: struct {
     velocity:          [2]f32,
     update:            proc(e: ^Entity, dt: f32),
     on_collision:      proc(e: ^Entity, e2: ^Entity),
-    sprite_sheet:      Sprite_Sheet,
+    sprite_sheet:      ^Sprite_Sheet,
     transitions:       [Animation][4]Transition,
     anim_state:        Animation,
     frame:             u16,
@@ -99,12 +130,19 @@ Layer :: enum {
 	Player,
 }
 
-scene_loaded: bool
 main :: proc() {
     context.logger = log.create_console_logger()
+    s.init_window(SCREEN_W, SCREEN_H, "souls", {})
 
-    s.init_window(SCREEN_W, SCREEN_H, "sopl", {})
-    load_scene(&editor.entities) // loading editor entites one time
+    for &info, key in assets {
+        if key == .None do continue
+        info.sprite_sheet = fill_sprite_sheet_from_asperite(info.path, context.allocator)
+    }
+
+    load_editor_scene(&editor.entities) // loading editor entites one time
+    s.ui_init(&editor.ui_ctx)
+    editor.cam = { zoom = 3 }
+
     for {
         if editor.on {
             scene_loaded = false
@@ -118,7 +156,6 @@ main :: proc() {
             step_game() or_break
         }
     }
-
     end()
 }
 
@@ -127,28 +164,30 @@ load_game_scene :: proc() {
     for i := 0; i < len(file_buf); i += size_of(Import_Entity){
         e := (^Import_Entity)(raw_data(file_buf[i:]))^
         // here diffenete code i have to make a mapper from Import Entity to Entity
-        bad_boy := Entity{
+        new_entity := Entity{
             rect = e.rect,
             color = e.color,
             category = e.category,
+            sprite_sheet = &assets[e.asset].sprite_sheet,
             mask    =  e.mask,
             alive = true
         }
-        append(&entities, bad_boy)
+        append(&entities, new_entity)
     }
 
     scene_loaded = true
 }
 
-load_scene :: proc (entities: ^[dynamic]$T) {
+load_editor_scene :: proc (entities: ^[dynamic]Import_Entity) {
     file_buf, err_read := os.read_entire_file(SCENE, context.allocator)
-    for i := 0; i < len(file_buf); i += size_of(T){
-        e := (^T)(raw_data(file_buf[i:]))^
+    for i := 0; i < len(file_buf); i += size_of(Import_Entity){
+        e := (^Import_Entity)(raw_data(file_buf[i:]))^
         append(entities, e)
     }
 }
 
 fill_sprite_sheet_from_asperite :: proc(path: string, allocator := context.allocator) -> Sprite_Sheet {
+    assert(len(path) > 0)
     aseprite := aseprite.load(path, context.temp_allocator)
     texture := s.upload_texture(aseprite.data, aseprite.w, aseprite.h)
 
@@ -158,7 +197,7 @@ fill_sprite_sheet_from_asperite :: proc(path: string, allocator := context.alloc
         frame_h = aseprite.frame_h,
     }
 
-    // frames have to survive for now maybe if i parse them to my own scene file i cant discard
+    // FIXME: frames have to survive for now maybe if i parse them to my own scene file i cant discard
     // but for now its heap_allocator
     for tag in aseprite.tags {
         frames := make([]Frame, (tag.to - tag.from) + 1, runtime.heap_allocator())
@@ -249,48 +288,132 @@ init :: proc() {
 step_editor :: proc() -> bool {
     s.update() or_return
 
+    // ---- LAYOUT ------------------------------------------------------------
+    w := f32(s.get_window_width())
+    h := f32(s.get_window_height())
+
+    editor_w  := w*0.7
+    ui_w      := w - editor_w
+    world_vp  := s.Rect{0, 0, editor_w, h}
+    panel_vp  := s.Rect{editor_w, 0, ui_w, h}
+
+    mouse_pos      := s.get_mouse_position()
+    cam_mouse      := s.screen_to_camera(mouse_pos, editor.cam)
+    mouse_in_world := mouse_pos.x < editor_w
+    editor.ui_ctx.mouse_pos = s.IVec2(s.screen_to_viewport(s.get_mouse_position(), panel_vp))
+
+    // editor.cam = { zoom = min(w/WORLD_W, h/WORLD_H) }
+    s.bind_wheel_counter(&editor.cam.zoom)
+
+    // ---- INPUT: keyboard ---------------------------------------------------
     if s.is_key_pressed(.R) {
         editor.on = false
     }
-
-    w := f32(s.get_window_width())
-    h := f32(s.get_window_height())
-    editor.prev_count = len(editor.entities)
-
-    // EDITOR
-    s.set_camera({ zoom = f32(min(u32(w)/WORLD_W, u32(h)/WORLD_H))})
-    mouse_pos := s.get_mouse_position()
-
-    if s.is_mouse_button_pressed() {
-        new_e := Import_Entity{
-            rect = {mouse_pos.x, mouse_pos.y, 10, 10},
-            color = s.WHITE
-        }
-        append(&editor.entities, new_e)
+    if s.is_key_pressed(.E) {
+        editor.tool = .Edit
     }
-    if len(editor.entities) > editor.prev_count {
-        _ = os.write_entire_file(SCENE, ([^]u8)(raw_data(editor.entities))[:len(editor.entities) * size_of(Import_Entity)])
+    if s.is_key_pressed(.T) {
+        editor.tool = .Polygon
+        editor.entity.w = 10
+        editor.entity.h = 10
     }
-
-    editor_w := w*0.7
-    s.set_viewport({0, 0, editor_w, h})
-    s.clear_background(s.DARKGRAY)
-    s.draw_rect(mouse_pos, {10, 10}, s.WHITE)
-
-    for e in editor.entities {
-        s.draw_rect(e.rect, s.WHITE)
-    }
-
-    // UI
-    s.reset_camera()
-    ui_w := w - editor_w
-    s.set_viewport({editor_w, 0, ui_w, h})
-    s.draw_rect({0, 0, ui_w, h}, s.GRAY)
-
-    if s.gui_button({0, 0, 100, 100}, "Clear", s.BLUE) {
+    if s.is_key_pressed(.C) {
         clear(&editor.entities)
         _ = os.write_entire_file(SCENE, nil)
     }
+
+    if s.is_mouse_button_down(.MIDDLE) {
+        editor.cam.offset += s.get_mouse_delta()
+    }
+
+    // ---- INPUT: panel ------------------------------------------------------
+    s.begin_window(&editor.ui_ctx, "Editor", {0, 0, i32(ui_w), i32(h)})
+    for info, key in assets {
+        if s.ui_button(&editor.ui_ctx, reflect.enum_string(key)) {
+            editor.tool = .Asset
+            editor.asset = key
+        }
+    }
+
+    // ---- INPUT: world ------------------------------------------------------
+    if s.is_key_pressed(.S) {
+        _ = os.write_entire_file(SCENE, ([^]u8)(raw_data(editor.entities))[:len(editor.entities) * size_of(Import_Entity)])
+    }
+
+    // if s.is_mouse_button_down(.LEFT) && editor.tool == .Edit && mouse_in_world {
+    //     for &e in editor.entities {
+    //         if s.point_in_rect_f32(cam_mouse, e.rect) {
+    //             e.rect.x = cam_mouse.x - 3
+    //             e.rect.y = cam_mouse.y - 3
+    //         }
+    //     }
+    // }
+
+    if s.is_mouse_button_pressed(.LEFT) && mouse_in_world {
+        switch editor.tool {
+        case .Edit: 
+        case .Polygon:
+            difference_x := i32(cam_mouse.x/10) * 10
+            difference_y := i32(cam_mouse.y/10) * 10
+            poly := Vec2{
+                f32(difference_x),
+                f32(difference_y)
+            }
+            new_entity := Import_Entity{
+                rect  = s.rect_from_pos_size(poly, {10, 10}),
+                color = s.WHITE
+            }
+            append(&editor.entities, new_entity)
+
+        case .Asset:
+            sp := assets[editor.asset].sprite_sheet
+            new_entity := Import_Entity{
+                rect  = s.get_rect_center_vec(cam_mouse, {f32(sp.frame_w), f32(sp.frame_h)}),
+                asset = editor.asset,
+                color = s.WHITE
+            }
+            append(&editor.entities, new_entity)
+        }
+    }
+
+    // ---- DRAW: world -------------------------------------------------------
+    s.set_viewport(world_vp)
+    s.set_camera(editor.cam)
+    s.clear_background(s.DARKGRAY)
+
+    for e in editor.entities {
+        if e.asset == .None {
+            s.draw_rect(e.rect, s.WHITE)
+            continue
+        }
+
+        sp := assets[e.asset].sprite_sheet
+        s.draw_texture_fit(sp.texture, {0, 0, f32(sp.frame_w), f32(sp.frame_h)}, e.rect)
+    }
+
+    // PREVIEW of the current tool/asset
+    switch editor.tool {
+    case .Edit:
+    case .Polygon:
+        difference_x := i32(cam_mouse.x/10) * 10
+        difference_y := i32(cam_mouse.y/10) * 10
+        poly := Vec2{
+            f32(difference_x),
+            f32(difference_y)
+        }
+        s.draw_rect(s.rect_from_pos_size(poly, {10, 10}), s.WHITE)
+    case .Asset:
+        sp := assets[editor.asset].sprite_sheet
+        s.draw_texture_fit(sp.texture, {0, 0, f32(sp.frame_w), f32(sp.frame_h)}, s.get_rect_center_vec(cam_mouse, {f32(sp.frame_w), f32(sp.frame_h)}))
+    }
+
+    // game camera outline
+    s.draw_rect_outline({0, 0, WORLD_W, WORLD_H}, s.WHITE)
+
+    // ---- DRAW: panel -------------------------------------------------------
+    s.set_viewport(panel_vp)
+    s.reset_camera()
+    s.ui_draw(&editor.ui_ctx)
 
     s.present()
     return true
@@ -318,10 +441,10 @@ step_game :: proc() -> bool {
             if !e2.alive do break;
             if e.category not_in e2.mask do continue
             e.on_ground = false
-            collided, overflow := s.aabb(recompute_collision_box(e), recompute_collision_box(e2)) 
+            collided := s.aabb(recompute_collision_box(e), recompute_collision_box(e2)) 
             if collided {
                 e.on_collision(&e, &e2)
-                e.velocity.y -= overflow.y * PUSH_BACK_VEL * dt
+                // e.velocity.y -= overflow.y * PUSH_BACK_VEL * dt
             }
         }
     }
@@ -379,7 +502,7 @@ step_game :: proc() -> bool {
         case .Ground:
             s.draw_rect(e.rect, e.color)
         }
-        // s.draw_rectangle_outline(recompute_collision_box(e), s.RED)
+        // s.draw_rect_outline(recompute_collision_box(e), s.RED)
     }
 
     s.present()
